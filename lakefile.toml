@@ -1,0 +1,10 @@
+name = "BlueCaveVerify"
+version = "0.1.0"
+defaultTargets = ["BlueCaveVerify", "check"]
+
+[[lean_lib]]
+name = "BlueCaveVerify"
+
+[[lean_exe]]
+name = "check"
+root = "Main"
