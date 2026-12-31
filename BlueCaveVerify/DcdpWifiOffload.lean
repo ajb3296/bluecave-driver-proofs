@@ -537,6 +537,7 @@ theorem r3_fixed_unbind_drains_rcu_before_clearing_subif (s : SlotState) :
 structure PortLifecycle where
   active        : Bool
   unregistering : Bool
+  hwAllocated   : Bool
   xmitInFlight  : Bool
   deriving DecidableEq, Repr
 
@@ -545,18 +546,25 @@ def canRegisterFixed (p : PortLifecycle) : Bool :=
   (!p.active) && (!p.unregistering)
 
 /-- Fixed `reset_port`: clears `active`, sets `unregistering`, drains `xmitInFlight`
-    via `synchronize_net()`, and sets `active := hwRestartOk`. -/
+    via `synchronize_net()`, and on failure calls `xrx500_dcdp_release_hw_locked()`
+    so `hwAllocated = false` (zero leak, clean re-registration). -/
 def resetPortFixed (_p : PortLifecycle) (hwRestartOk : Bool) : PortLifecycle :=
-  let pQuiesced : PortLifecycle := { active := false, unregistering := true, xmitInFlight := false }
-  { pQuiesced with active := hwRestartOk, unregistering := false }
+  let pQuiesced : PortLifecycle :=
+    { active := false, unregistering := true, hwAllocated := true, xmitInFlight := false }
+  if hwRestartOk then
+    { pQuiesced with active := true, unregistering := false }
+  else
+    { active := false, unregistering := false, hwAllocated := false, xmitInFlight := false }
 
 theorem r4_unregistering_blocks_concurrent_register :
-    canRegisterFixed { active := false, unregistering := true, xmitInFlight := false } = false := rfl
+    canRegisterFixed { active := false, unregistering := true, hwAllocated := true, xmitInFlight := false } = false := rfl
 
-theorem r4_reset_port_quiesces_and_fails_closed (p : PortLifecycle) :
+theorem r4_reset_port_quiesces_releases_hw_and_allows_reregister (p : PortLifecycle) :
     let pFail := resetPortFixed p false
-    pFail.active = false ∧ pFail.unregistering = false ∧ pFail.xmitInFlight = false := by
-  cases p; simp [resetPortFixed]
+    pFail.active = false ∧ pFail.unregistering = false ∧
+    pFail.hwAllocated = false ∧ pFail.xmitInFlight = false ∧
+    canRegisterFixed pFail = true := by
+  cases p; simp [resetPortFixed, canRegisterFixed]
 
 /-! ## R5. [M1] Two-Pass IP-Scoped Per-STA PAE Flush (Soundness + Survivor Precision) -/
 
