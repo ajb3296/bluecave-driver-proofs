@@ -19,3 +19,4 @@ import BlueCaveVerify.VendorBlueCaveCrossCheck
 import BlueCaveVerify.LifetimeAndUnwindAudit
 import BlueCaveVerify.AuditBatch20Hardening
 import BlueCaveVerify.PAEHash
+import BlueCaveVerify.DcdpWifiOffload

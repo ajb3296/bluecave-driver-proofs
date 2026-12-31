@@ -4,7 +4,7 @@ Lean 4 formal verification models and machine-checked proofs for the custom Linu
 
 - **Toolchain**: `leanprover/lean4:v4.37.1`
 - **Axiom hygiene**: 0 `sorry`, 0 custom axioms (`propext`, `Classical.choice`, `Quot.sound` only)
-- **Scope**: 21 Lean 4 modules covering Wi-Fi (WAV500), wired hardware flow offload (GSWIP-R PAE), CBM zero-copy, HDMA/TMU/GSWIP3, PCIe MSI PIC, SoC drivers, MIPS EVA/boot, and A/B `sysupgrade`.
+- **Scope**: 22 Lean 4 modules covering Wi-Fi (WAV500), dual-band DirectConnect (`DC_MODE_0`) + UMT + GSWIP-R PAE hardware flow offload, CBM zero-copy, HDMA/TMU/GSWIP3, PCIe MSI PIC, SoC drivers, MIPS EVA/boot, and A/B `sysupgrade`.
 
 ## Quick Start
 
@@ -13,7 +13,7 @@ lake build
 lake exe check
 ```
 
-## Modules (21)
+## Modules (22)
 
 | # | Module | Target Subsystem / Key Theorems |
 |---|---|---|
@@ -38,3 +38,4 @@ lake exe check
 | 19 | `BlueCaveVerify/LifetimeAndUnwindAudit.lean` | Concurrency lifetime, error-unwind & RXCSUM/ZC PA math |
 | 20 | `BlueCaveVerify/AuditBatch20Hardening.lean` | CBM/TMU/HDMA/WAV500/MSI PIC batch hardening proofs |
 | 21 | `BlueCaveVerify/PAEHash.lean` | GSWIP-R PAE coalesced hash table (`lantiq_gswip_pae.h`) for arbitrary `N` (incl. `N = 4096`): `init_inv`, `relocate_inv`, `addEmpty_inv`, `addStub_inv`, `addAppend_inv`, `add_err_slot_inv`, `del_inv`, `hwLookup_complete` |
+| 22 | `BlueCaveVerify/DcdpWifiOffload.lean` | Dual-band DirectConnect (`DC_MODE_0`) + Hybrid HW/SW UMT + GSWIP-R PAE Wi-Fi offload (`grx500_umt.c`, `xrx500_cbm_dcdp.h`, `xrx500_cbm_pae.h`, `wav500_*.c`): D1–D7 invariants & B1–B5 concurrency/lifecycle hardening proofs |

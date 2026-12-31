@@ -2,7 +2,7 @@ import BlueCaveVerify
 
 open BlueCaveVerify.Wav500Lifecycle in
 def main : IO Unit := do
-  IO.println "=== BlueCave Full-Diff Lean 4 Formal Verification Suite (21 Modules) ==="
+  IO.println "=== BlueCave Full-Diff Lean 4 Formal Verification Suite (22 Modules) ==="
   let rep := bfsAudit 30000
   IO.println s!"[1]  WAV500 Lifecycle BFS: statesVisited={rep.statesVisited}"
   match rep.firstViolation with
@@ -84,3 +84,10 @@ def main : IO Unit := do
   IO.println "     [FOUND] A1-A6 wav500 irq_mask_lock, link_wd_work wiphy_lock, paged RX dma_sync_single_range, MSI PIC affinity NOCOPY/DONE & resume restore (980), prom cmdline KSEG bound (967)"
   IO.println "[21] GSWIP-R PAE Coalesced Hash Table (PAEHash.lean, arbitrary N incl. N=4096): kernel-verified"
   IO.println "     [PROVED] init_inv, relocate_inv, addEmpty_inv, addStub_inv, addAppend_inv, add_err_slot_inv, del_inv, hwLookup_complete (0 sorry, 0 custom axioms)"
+  IO.println "[22] Dual-Band DCDP (DC_MODE_0) + UMT + GSWIP-R PAE Wi-Fi Offload (DcdpWifiOffload.lean): kernel-verified"
+  IO.println "     [PROVED] D1 UMT cbm_pid pinning, D2 13-bit dst_subif_id encoding, D3 SW UMT u32 DQPC wrap & cap, D4 TC_SETUP_FT bind/unbind symmetry, D5 DC IRQ mask 0x2c, D6 CoC + POLL_CLIENT liveness, D7 PAE single-NAT/hairpin/auth"
+  IO.println "     [FIXED & PROVED] B1 xrx500_pae_ft_flush_ep_subif now flushes reverse Wi-Fi->WAN PAE sessions (in_ep)"
+  IO.println "     [FIXED & PROVED] B2 xrx500_dcdp_unregister_radio now calls synchronize_net() before QIDT clear/memset"
+  IO.println "     [FIXED & PROVED] B3 xrx500_dcdp_bind_netdev/unbind_netdev release/acquire ordering & multi-VAP p->dev fallback"
+  IO.println "     [FIXED & PROVED] B4 grx500_umt.c shared MCPY_GCTRL RMW serialized under ctx->lock"
+  IO.println "     [FIXED & PROVED] B5 wav500_ndo_start_xmit DC_MODE_0 CBM -EBUSY drops cleanly instead of NETDEV_TX_BUSY spin-loop"
