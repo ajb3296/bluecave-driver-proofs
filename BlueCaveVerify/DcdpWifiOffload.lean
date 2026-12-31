@@ -668,12 +668,13 @@ def demuxBuggy (srcSta : StaLookup) (dstMacVap : Option Nat) : Option Nat :=
     | _ => some 0
 
 /-- Fixed (`xrx500_cbm_dcdp.h`): checks `srcSta` FIRST (delivering to the STA's own
-    VAP when authorized, or dropping with `none` on `-EACCES` when unauthorized),
+    VAP when authorized, delivering ONLY `isEapol = true` to the STA's own VAP on
+    `-EACCES` for 4-way handshake M2/M4 while dropping non-EAPOL data with `none`),
     and only falls back to `dstMacVap` / primary VAP 0 for unknown behind-STA MACs. -/
-def demuxFixed (srcSta : StaLookup) (dstMacVap : Option Nat) : Option Nat :=
+def demuxFixed (srcSta : StaLookup) (dstMacVap : Option Nat) (isEapol : Bool) : Option Nat :=
   match srcSta with
   | .authOnVap v   => some v
-  | .unauthOnVap _ => none
+  | .unauthOnVap v => if isEapol then some v else none
   | .unknown       =>
     match dstMacVap with
     | some v => some v
@@ -687,10 +688,54 @@ theorem r8_buggy_guest_sta_crosses_into_main_vap :
 theorem r8_buggy_unauth_sta_leaks_to_primary_vap :
     demuxBuggy (.unauthOnVap 0) none = some 0 := rfl
 
-theorem r8_fixed_guest_sta_stays_isolated_in_own_vap (v : Nat) (dstVap : Option Nat) :
-    demuxFixed (.authOnVap v) dstVap = some v := rfl
+theorem r8_fixed_guest_sta_stays_isolated_in_own_vap (v : Nat) (dstVap : Option Nat) (isEapol : Bool) :
+    demuxFixed (.authOnVap v) dstVap isEapol = some v := rfl
 
-theorem r8_fixed_unauth_sta_always_dropped (v : Nat) (dstVap : Option Nat) :
-    demuxFixed (.unauthOnVap v) dstVap = none := rfl
+theorem r8_fixed_unauth_sta_non_eapol_always_dropped (v : Nat) (dstVap : Option Nat) :
+    demuxFixed (.unauthOnVap v) dstVap false = none := rfl
+
+theorem r8_fixed_unauth_sta_eapol_stays_in_own_vap (v : Nat) (dstVap : Option Nat) :
+    demuxFixed (.unauthOnVap v) dstVap true = some v := rfl
+
+/-! ## R9. [FOUND LIVE] `ltq_dma_chan_desc_clear()` -> `desc_free()` Zero-Phys Panic -/
+
+structure DmaChanDesc where
+  allocVa    : Bool
+  descBase   : Bool
+  descPhys   : Nat
+  descLen    : Nat
+  configured : Bool
+  deriving DecidableEq, Repr
+
+/-- Buggy `ltq_dma_chan_desc_clear()`: unconditionally zeroes `descLen` and `descPhys`
+    even when `allocVa = true`, so a following `ltq_dma_chan_desc_free()` calls
+    `dma_free_coherent(dev, 0, va, 0)` -> `__free_one_page` kernel panic! -/
+def descClearBuggy (c : DmaChanDesc) : DmaChanDesc :=
+  { c with descLen := 0, descPhys := 0, configured := false }
+
+/-- Fixed `ltq_dma_chan_desc_clear()` (patch `999d`): only zeroes `descLen`/`descPhys`
+    when `!allocVa` (external/CBM-managed ring); preserves coherent allocation metadata
+    for `ltq_dma_chan_desc_free()`. -/
+def descClearFixed (c : DmaChanDesc) : DmaChanDesc :=
+  if c.allocVa then { c with configured := false }
+  else { c with descLen := 0, descPhys := 0, configured := false }
+
+/-- Returns `(calledDmaFree, freedPhys, freedLen)`. -/
+def descFreeCall (c : DmaChanDesc) : Bool × Nat × Nat :=
+  if c.descBase && c.allocVa then (true, c.descPhys, c.descLen)
+  else (false, 0, 0)
+
+theorem r9_buggy_desc_clear_then_free_passes_zero_phys_and_len :
+    let c : DmaChanDesc :=
+      { allocVa := true, descBase := true, descPhys := 0x21584000, descLen := 1024, configured := true }
+    descFreeCall (descClearBuggy c) = (true, 0, 0) := rfl
+
+theorem r9_fixed_desc_clear_then_free_preserves_exact_coherent_ring (phys len : Nat)
+    (hphys : phys > 0) (hlen : len > 0) :
+    let c : DmaChanDesc :=
+      { allocVa := true, descBase := true, descPhys := phys, descLen := len, configured := true }
+    let (called, fPhys, fLen) := descFreeCall (descClearFixed c)
+    called = true ∧ fPhys = phys ∧ fLen = len ∧ fPhys > 0 ∧ fLen > 0 := by
+  simp [descClearFixed, descFreeCall, hphys, hlen]
 
 end BlueCaveVerify.DcdpWifiOffload
