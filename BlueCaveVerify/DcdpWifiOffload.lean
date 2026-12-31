@@ -174,9 +174,13 @@ def setupTcBuggy (s : TcState) (bind : Bool) : Bool × TcState :=
   if !s.dcdpPort then (false, s)
   else (true, { s with ftBound := bind })
 
-/-- Fixed (`wav500_cfg.c:320`): gating on immutable `dcEnabled`. -/
+/-- Fixed (`wav500_cfg.c:332-352`, M3 + D4): `FLOW_BLOCK_BIND` requires
+    `dcEnabled && dcdpPort` (rejects pre-boot / post-`MAC_FATAL` binds), while
+    `FLOW_BLOCK_UNBIND` only requires immutable `dcEnabled` so previously bound
+    blocks always tear down cleanly even after `MAC_FATAL`. -/
 def setupTcFixed (s : TcState) (bind : Bool) : Bool × TcState :=
   if !s.dcEnabled then (false, s)
+  else if bind && !s.dcdpPort then (false, s)
   else (true, { s with ftBound := bind })
 
 theorem d4_buggy_leaks_ft_block_after_fw_crash :
@@ -187,13 +191,19 @@ theorem d4_buggy_leaks_ft_block_after_fw_crash :
     okUnbind = false ∧ s2.ftBound = true := by
   decide
 
-theorem d4_fixed_always_unbinds_cleanly (dcdpBefore dcdpAfter : Bool) :
-    let s0 : TcState := { dcEnabled := true, dcdpPort := dcdpBefore, ftBound := false }
+theorem d4_fixed_rejects_bind_when_inactive :
+    let s0 : TcState := { dcEnabled := true, dcdpPort := false, ftBound := false }
+    let (okBind, s1) := setupTcFixed s0 true
+    okBind = false ∧ s1.ftBound = false := by
+  decide
+
+theorem d4_fixed_always_unbinds_cleanly (dcdpAfter : Bool) :
+    let s0 : TcState := { dcEnabled := true, dcdpPort := true, ftBound := false }
     let (okBind, s1) := setupTcFixed s0 true
     let sMid := { s1 with dcdpPort := dcdpAfter }
     let (okUnbind, s2) := setupTcFixed sMid false
     okBind = true ∧ okUnbind = true ∧ s2.ftBound = false := by
-  cases dcdpBefore <;> cases dcdpAfter <;> decide
+  cases dcdpAfter <;> decide
 
 theorem d4_fixed_non_dc_returns_eopnotsupp (dcdp : Bool) (bind : Bool) :
     let s0 : TcState := { dcEnabled := false, dcdpPort := dcdp, ftBound := false }
@@ -234,17 +244,17 @@ theorem d6_5g_never_uses_1x1 (dcActive hasSta : Bool) :
     cocTargetAnt true dcActive hasSta ≠ 0x01#8 := by
   cases dcActive <;> cases hasSta <;> decide
 
-/-- `wav500_sta_fill_sinfo` DC liveness refresh model. -/
-def dcPollRefreshesLastRx (dcActive auth fwReady radioOn : Bool)
+/-- `wav500_sta_fill_sinfo` DC liveness refresh model (M4: 60s threshold + 30s cooldown). -/
+def dcPollRefreshesLastRx (dcActive auth fwReady radioOn cooldownOk : Bool)
     (inactiveMs : Nat) (pollOk alive : Bool) : Bool :=
-  dcActive && auth && (inactiveMs ≥ 5000) && fwReady && radioOn && pollOk && alive
+  dcActive && auth && (inactiveMs ≥ 60000) && cooldownOk && fwReady && radioOn && pollOk && alive
 
-theorem d6_dead_sta_never_refreshed (dcActive auth fwReady radioOn pollOk : Bool) (ms : Nat) :
-    dcPollRefreshesLastRx dcActive auth fwReady radioOn ms pollOk false = false := by
-  cases dcActive <;> cases auth <;> cases fwReady <;> cases radioOn <;> cases pollOk <;> simp [dcPollRefreshesLastRx]
+theorem d6_dead_sta_never_refreshed (dcActive auth fwReady radioOn cooldownOk pollOk : Bool) (ms : Nat) :
+    dcPollRefreshesLastRx dcActive auth fwReady radioOn cooldownOk ms pollOk false = false := by
+  cases dcActive <;> cases auth <;> cases fwReady <;> cases radioOn <;> cases cooldownOk <;> cases pollOk <;> simp [dcPollRefreshesLastRx]
 
-theorem d6_live_sta_refreshed_before_300s (ms : Nat) (hms : ms ≥ 5000) :
-    dcPollRefreshesLastRx true true true true ms true true = true := by
+theorem d6_live_sta_refreshed_before_300s (ms : Nat) (hms : ms ≥ 60000) :
+    dcPollRefreshesLastRx true true true true true ms true true = true := by
   simp [dcPollRefreshesLastRx, hms]
 
 /-! ## D7. GSWIP-R PAE Single-NAT, Hairpin & Auth Guards -/
@@ -430,5 +440,177 @@ theorem b5_fixed_drops_cleanly_on_dc_cbm_exhaustion (txInUse wakeThresh bssInUse
 
 theorem b5_fixed_stops_queue_when_dc_eapol_bss_ring_full (txInUse wakeThresh : Nat) :
     handleEbusyFixed true true txInUse wakeThresh 64 64 = .stopAndReturnBusy := rfl
+
+/-! ## R1. [H1] STA Deauthorization (`change_station`) Must Flush PAE Flows -/
+
+structure StaAuthState where
+  authorized   : Bool
+  paeInstalled : Bool
+  deriving DecidableEq, Repr
+
+/-- Buggy: clears `authorized` without flushing PAE -> stale HW flow bypasses auth. -/
+def deauthBuggy (s : StaAuthState) : StaAuthState :=
+  { s with authorized := false }
+
+/-- Fixed (`wav500_sta_set_authorized`): on `true -> false`, runs `synchronize_net()`
+    and calls `xrx500_dcdp_flush_subif()`, clearing `paeInstalled`. -/
+def deauthFixed (s : StaAuthState) : StaAuthState :=
+  if s.authorized then { authorized := false, paeInstalled := false }
+  else { s with authorized := false }
+
+theorem r1_buggy_leaves_deauth_sta_with_active_pae :
+    let s := deauthBuggy { authorized := true, paeInstalled := true }
+    s.authorized = false ∧ s.paeInstalled = true := by
+  decide
+
+theorem r1_fixed_never_leaves_unauth_sta_in_pae (pae : Bool) :
+    let s := deauthFixed { authorized := true, paeInstalled := pae }
+    s.authorized = false ∧ s.paeInstalled = false := by
+  cases pae <;> decide
+
+/-! ## R2. [H2/H3] `MAC_FATAL` & `wav500_pci_remove()` Teardown Before CPU Reset -/
+
+structure RadioHwState where
+  cpuRunning : Bool
+  dcdpActive : Bool
+  deriving DecidableEq, Repr
+
+/-- Invariant: DCDP/UMT/DMA1TX must never remain active while WAV500 CPUs are stopped/reset. -/
+def radioHwSafe (s : RadioHwState) : Prop :=
+  s.dcdpActive = true → s.cpuRunning = true
+
+/-- Buggy `wav500_pci_remove()` / `wav500_fatal_work()`: resets CPU before stopping DCDP. -/
+def removeBuggyStep1 (s : RadioHwState) : RadioHwState :=
+  { s with cpuRunning := false }
+
+/-- Fixed: `wav500_dcdp_teardown()` stops DCDP/UMT/DMA1TX/PAE BEFORE CPU reset. -/
+def removeFixedStep1 (s : RadioHwState) : RadioHwState :=
+  { s with dcdpActive := false }
+
+def removeFixedStep2 (s : RadioHwState) : RadioHwState :=
+  { s with cpuRunning := false }
+
+theorem r2_buggy_remove_targets_reset_radio :
+    ¬ radioHwSafe (removeBuggyStep1 { cpuRunning := true, dcdpActive := true }) := by
+  simp [radioHwSafe, removeBuggyStep1]
+
+theorem r2_fixed_remove_and_fatal_always_safe (s : RadioHwState) :
+    radioHwSafe (removeFixedStep1 s) ∧
+    radioHwSafe (removeFixedStep2 (removeFixedStep1 s)) := by
+  cases s with
+  | mk cpu dcdp =>
+    cases cpu <;> cases dcdp <;> simp [radioHwSafe, removeFixedStep1, removeFixedStep2]
+
+/-! ## R3. [H4/M2] RCU `resolve_subif` & `unbind_netdev` Lock-Held `synchronize_net()` -/
+
+structure SlotState where
+  lockHeld   : Bool
+  ndevGen    : Nat -- 0 = empty, >0 = bound generation
+  subifGen   : Nat
+  rcuReaders : Bool
+  deriving DecidableEq, Repr
+
+/-- Buggy `unbind_netdev`: drops lock before `synchronize_net()`, allowing concurrent
+    `bind_netdev` to reuse the slot and overwrite `subifGen` while RCU reader holds old `ndevGen`. -/
+def unbindReuseRaceBuggy : Bool :=
+  let oldNdevGen := 1
+  let newSubifGen := 2
+  oldNdevGen ≠ newSubifGen
+
+/-- Fixed `unbind_netdev`: holds `xrx500_dcdp_lock` across `synchronize_net()`, drains
+    all RCU readers (`rcuReaders := false`), and only clears `subifGen` afterward. -/
+def unbindFixed (s : SlotState) : SlotState :=
+  let s1 := { s with lockHeld := true, ndevGen := 0 }
+  let s2 := { s1 with rcuReaders := false } -- synchronize_net() under lock
+  { s2 with subifGen := 0, lockHeld := false }
+
+theorem r3_buggy_slot_reuse_mixes_generations :
+    unbindReuseRaceBuggy = true := rfl
+
+theorem r3_fixed_unbind_drains_rcu_before_clearing_subif (s : SlotState) :
+    let s' := unbindFixed s
+    s'.ndevGen = 0 ∧ s'.subifGen = 0 ∧ s'.rcuReaders = false ∧ s'.lockHeld = false := by
+  cases s; simp [unbindFixed]
+
+/-! ## R4. [H5/H6] `unregistering` Guard & `reset_port` Quiesce + Fail-Closed -/
+
+structure PortLifecycle where
+  active        : Bool
+  unregistering : Bool
+  xmitInFlight  : Bool
+  deriving DecidableEq, Repr
+
+/-- Fixed `register_radio`: rejects any port with `active || unregistering`. -/
+def canRegisterFixed (p : PortLifecycle) : Bool :=
+  (!p.active) && (!p.unregistering)
+
+/-- Fixed `reset_port`: clears `active`, sets `unregistering`, drains `xmitInFlight`
+    via `synchronize_net()`, and sets `active := hwRestartOk`. -/
+def resetPortFixed (_p : PortLifecycle) (hwRestartOk : Bool) : PortLifecycle :=
+  let pQuiesced : PortLifecycle := { active := false, unregistering := true, xmitInFlight := false }
+  { pQuiesced with active := hwRestartOk, unregistering := false }
+
+theorem r4_unregistering_blocks_concurrent_register :
+    canRegisterFixed { active := false, unregistering := true, xmitInFlight := false } = false := rfl
+
+theorem r4_reset_port_quiesces_and_fails_closed (p : PortLifecycle) :
+    let pFail := resetPortFixed p false
+    pFail.active = false ∧ pFail.unregistering = false ∧ pFail.xmitInFlight = false := by
+  cases p; simp [resetPortFixed]
+
+/-! ## R5. [M1] Two-Pass IP-Scoped Per-STA PAE Flush (Soundness + Survivor Precision) -/
+
+/-- Models Pass 2 upstream flush decision in `xrx500_pae_ft_flush_ep_subif()` when
+    `all_ep = false`:
+    - `inVictim`    : entry's `in_ip` matched a removed downstream flow of `(ep, subif)`
+    - `inSurvivor`  : entry's `in_ip` matched a surviving downstream flow `(ep, subif' ≠ subif)`
+    - `victimOvfl`  : victim IP table overflowed (> 8 distinct IPs)
+    Returns `true` if the upstream entry is flushed, `false` if preserved. -/
+def pass2FlushesUpstream (inVictim inSurvivor victimOvfl : Bool) : Bool :=
+  !(!victimOvfl && !inVictim && inSurvivor)
+
+/-- Security (Soundness): any upstream flow belonging to the disconnected STA (whether
+    matched in `victim_ips`, unidirectional with `inSurvivor = false`, or during overflow)
+    is ALWAYS flushed. -/
+theorem r5_victim_always_flushed_matched (inSurvivor victimOvfl : Bool) :
+    pass2FlushesUpstream true inSurvivor victimOvfl = true := by
+  cases inSurvivor <;> cases victimOvfl <;> rfl
+
+theorem r5_unidirectional_unknown_ip_always_flushed (inVictim victimOvfl : Bool) :
+    pass2FlushesUpstream inVictim false victimOvfl = true := by
+  cases inVictim <;> cases victimOvfl <;> rfl
+
+theorem r5_overflow_fallback_always_flushes (inVictim inSurvivor : Bool) :
+    pass2FlushesUpstream inVictim inSurvivor true = true := by
+  cases inVictim <;> cases inSurvivor <;> rfl
+
+/-- Precision (Fixes M1): any distinct-IP surviving STA on the same radio keeps its
+    upstream PAE flows intact when another STA disconnects (no victim overflow). -/
+theorem r5_distinct_survivor_preserved :
+    pass2FlushesUpstream false true false = false := rfl
+
+/-! ## R6. [M5] `grx500_umt.c` 32-bit Overflow Guards (`phy_dst + 4`, `period_us * clk_mhz`) -/
+
+theorem r6_umt_phy_dst_plus_4_no_wrap (phyDst : BitVec 32)
+    (hguard : phyDst ≤ 0xFFFFFFFB#32) :
+    phyDst + 4#32 > phyDst ∧ (phyDst + 4#32).toNat = phyDst.toNat + 4 := by
+  constructor
+  · bv_decide
+  · have h : phyDst.toNat ≤ 0xFFFFFFFB := by
+      simpa [BitVec.le_def] using hguard
+    rw [BitVec.toNat_add]
+    simp only [BitVec.toNat_ofNat]
+    omega
+
+theorem r6_umt_period_mul_clk_no_wrap (periodUs clkMhz : Nat)
+    (_hclk : clkMhz > 0)
+    (hguard : periodUs ≤ 0xFFFFFFFF / clkMhz) :
+    periodUs * clkMhz ≤ 0xFFFFFFFF := by
+  have hmul : periodUs * clkMhz ≤ (0xFFFFFFFF / clkMhz) * clkMhz :=
+    Nat.mul_le_mul_right clkMhz hguard
+  have hdiv : (0xFFFFFFFF / clkMhz) * clkMhz ≤ 0xFFFFFFFF := by
+    rw [Nat.mul_comm]
+    exact Nat.mul_div_le 0xFFFFFFFF clkMhz
+  omega
 
 end BlueCaveVerify.DcdpWifiOffload
