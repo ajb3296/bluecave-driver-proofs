@@ -621,4 +621,76 @@ theorem r6_umt_period_mul_clk_no_wrap (periodUs clkMhz : Nat)
     exact Nat.mul_div_le 0xFFFFFFFF clkMhz
   omega
 
+/-! ## R7. [CONFIRMED] No Legacy `tx_ring`/NAPI Fallback After `wav500_dcdp_teardown()` -/
+
+inductive TxPath where
+  | dcdpXmit
+  | rejectEnodev
+  | legacyHostTxRing
+  deriving DecidableEq, Repr
+
+/-- Buggy: checks `dcdpPort != NULL`; after teardown (`dcdpPort = false`), a
+    `dcEnabled = true` radio falls through into `legacyHostTxRing`! -/
+def selectTxPathBuggy (_dcEnabled dcdpPort : Bool) : TxPath :=
+  if dcdpPort then .dcdpXmit else .legacyHostTxRing
+
+/-- Fixed (`wav500_dma_tx_data`): gates on immutable `dcEnabled`; if `dcdpPort`
+    has been torn down, returns `-ENODEV` instead of touching legacy `tx_ring`. -/
+def selectTxPathFixed (dcEnabled dcdpPort : Bool) : TxPath :=
+  if dcEnabled then
+    if dcdpPort then .dcdpXmit else .rejectEnodev
+  else
+    .legacyHostTxRing
+
+theorem r7_buggy_falls_back_to_legacy_ring_after_teardown :
+    selectTxPathBuggy true false = .legacyHostTxRing := rfl
+
+theorem r7_fixed_dc_radio_never_touches_legacy_tx_ring (dcdpPort : Bool) :
+    selectTxPathFixed true dcdpPort ≠ .legacyHostTxRing := by
+  cases dcdpPort <;> decide
+
+/-! ## R8. [LIKELY] `xrx500_dcdp_rx_demux()` Source-STA-First Isolation & `-EACCES` Drop -/
+
+inductive StaLookup where
+  | authOnVap (vap : Nat)
+  | unauthOnVap (vap : Nat)
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- Buggy (`xrx500_cbm_dcdp.h`): checks `dstMacVap` before `srcSta`, and falls back
+    to VAP 0 even when `srcSta` is an unauthorized registered STA! -/
+def demuxBuggy (srcSta : StaLookup) (dstMacVap : Option Nat) : Option Nat :=
+  match dstMacVap with
+  | some v => some v
+  | none =>
+    match srcSta with
+    | .authOnVap v => some v
+    | _ => some 0
+
+/-- Fixed (`xrx500_cbm_dcdp.h`): checks `srcSta` FIRST (delivering to the STA's own
+    VAP when authorized, or dropping with `none` on `-EACCES` when unauthorized),
+    and only falls back to `dstMacVap` / primary VAP 0 for unknown behind-STA MACs. -/
+def demuxFixed (srcSta : StaLookup) (dstMacVap : Option Nat) : Option Nat :=
+  match srcSta with
+  | .authOnVap v   => some v
+  | .unauthOnVap _ => none
+  | .unknown       =>
+    match dstMacVap with
+    | some v => some v
+    | none   => some 0
+
+/-- Counterexample: Guest STA on VAP 1 sending frame addressed to VAP 0 MAC crosses into VAP 0! -/
+theorem r8_buggy_guest_sta_crosses_into_main_vap :
+    demuxBuggy (.authOnVap 1) (some 0) = some 0 := rfl
+
+/-- Counterexample: Unauthorized STA frame falls back to VAP 0 instead of dropping! -/
+theorem r8_buggy_unauth_sta_leaks_to_primary_vap :
+    demuxBuggy (.unauthOnVap 0) none = some 0 := rfl
+
+theorem r8_fixed_guest_sta_stays_isolated_in_own_vap (v : Nat) (dstVap : Option Nat) :
+    demuxFixed (.authOnVap v) dstVap = some v := rfl
+
+theorem r8_fixed_unauth_sta_always_dropped (v : Nat) (dstVap : Option Nat) :
+    demuxFixed (.unauthOnVap v) dstVap = none := rfl
+
 end BlueCaveVerify.DcdpWifiOffload

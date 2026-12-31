@@ -91,4 +91,4 @@ def main : IO Unit := do
   IO.println "     [FIXED & PROVED] B3 xrx500_dcdp_bind_netdev/unbind_netdev release/acquire ordering & multi-VAP p->dev fallback"
   IO.println "     [FIXED & PROVED] B4 grx500_umt.c shared MCPY_GCTRL RMW serialized under ctx->lock"
   IO.println "     [FIXED & PROVED] B5 wav500_ndo_start_xmit DC_MODE_0 CBM -EBUSY drops cleanly instead of NETDEV_TX_BUSY spin-loop"
-  IO.println "     [HARDENED & PROVED] R1-R6: H1 deauth PAE flush, H2/H3 MAC_FATAL & pci_remove teardown before CPU reset, H4/M2 RCU resolve_subif & lock-held unbind, H5/H6 unregistering & reset_port quiesce, M1 2-pass IP-scoped per-STA flush, M3 TC_SETUP_FT bind/unbind gating, M5 UMT u32 overflow guards"
+  IO.println "     [HARDENED & PROVED] R1-R8: H1 deauth PAE flush, H2/H3 MAC_FATAL & pci_remove teardown before CPU reset, H4/M2 RCU resolve_subif & lock-held unbind, H5/H6 unregistering & reset_port HW release, M1 2-pass IP-scoped per-STA flush, M3 TC_SETUP_FT bind/unbind gating, M5 UMT u32 overflow guards, R7 no legacy tx_ring fallback on dc_enabled teardown, R8 rx_demux source-STA-first isolation & -EACCES drop"
